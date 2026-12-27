@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>野良猫マップ</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+  integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; font-family: "Yu Gothic UI", "Hiragino Sans", sans-serif; color: #2b2b2b; }
+  #map { flex: 1; min-width: 0; }
+  #side { width: 320px; display: flex; flex-direction: column; border-right: 1px solid #ccc; background: #fff; }
+  header { padding: 12px 16px; border-bottom: 1px solid #ddd; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  header p { margin: 0 0 8px; font-size: 13px; color: #595959; }
+  #filter { width: 100%; }
+  #list { flex: 1; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
+  #list button { width: 100%; padding: 10px 16px; border: 0; border-bottom: 1px solid #eee; border-radius: 0; background: none; text-align: left; }
+  #list button:hover { background: #f2f6f4; }
+  #list small { display: block; color: #595959; }
+  #empty { padding: 16px; font-size: 14px; color: #595959; }
+  footer { padding: 10px 16px; border-top: 1px solid #ddd; display: flex; gap: 8px; }
+  button, input, select, textarea { font: inherit; }
+  button { padding: 7px 12px; border: 1px solid #aaa; border-radius: 6px; background: #fff; color: inherit; cursor: pointer; }
+  button.primary { background: #1f6b4f; border-color: #1f6b4f; color: #fff; }
+  button.danger { color: #b3261e; border-color: #b3261e; margin-right: auto; }
+  :focus-visible { outline: 3px solid #4c9f80; outline-offset: -1px; }
+  input, select, textarea { padding: 7px; border: 1px solid #aaa; border-radius: 6px; }
+  dialog { width: min(420px, 94vw); border: 0; border-radius: 10px; padding: 20px; }
+  dialog::backdrop { background: rgb(0 0 0 / .4); }
+  dialog h2 { margin: 0 0 12px; font-size: 18px; }
+  dialog label { display: block; margin-bottom: 10px; font-size: 14px; }
+  dialog label > input:not([type=checkbox]), dialog select, dialog textarea { display: block; width: 100%; margin-top: 3px; }
+  #preview { max-width: 100%; max-height: 160px; display: block; margin-bottom: 6px; border-radius: 6px; }
+  [hidden] { display: none !important; }
+  .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+  .cat { font-size: 26px; line-height: 34px; text-align: center; background: #fff; border: 2px solid #1f6b4f; border-radius: 50%; }
+  .popup img { width: 200px; max-height: 160px; object-fit: cover; border-radius: 6px; display: block; margin: 6px 0; }
+  .popup p { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  @media (max-width: 700px) {
+    body { flex-direction: column-reverse; }
+    #side { width: 100%; height: 42%; border-right: 0; border-top: 1px solid #ccc; }
+  }
+</style>
+</head>
+<body>
+<section id="side">
+  <header>
+    <h1>野良猫マップ</h1>
+    <p>見つけた場所を地図上でクリックすると記録できます。</p>
+    <input id="filter" type="search" placeholder="名前・柄・メモで絞り込み" aria-label="絞り込み">
+  </header>
+  <p id="empty" hidden></p>
+  <ul id="list"></ul>
+  <footer>
+    <button id="locate">現在地</button>
+    <button id="export">書き出し</button>
+    <button id="import">読み込み</button>
+    <input id="importFile" type="file" accept=".json,application/json" hidden>
+  </footer>
+</section>
+<main id="map"></main>
+
+<dialog id="dlg">
+  <form id="form">
+    <h2 id="dlgTitle"></h2>
+    <label>呼び名<input name="name" maxlength="50" placeholder="例: 駐車場のトラ"></label>
+    <label>見つけた日時<input name="seenAt" type="datetime-local" required></label>
+    <label>柄
+      <select name="coat">
+        <option>不明</option><option>キジトラ</option><option>茶トラ</option><option>サバトラ</option>
+        <option>三毛</option><option>サビ</option><option>黒</option><option>白</option>
+        <option>白黒</option><option>グレー</option><option>その他</option>
+      </select>
+    </label>
+    <label><input name="earTip" type="checkbox"> 耳先カットあり(さくらねこ)</label>
+    <label>メモ<textarea name="memo" rows="3" maxlength="1000"></textarea></label>
+    <label>写真<input id="photo" type="file" accept="image/*"></label>
+    <img id="preview" alt="選択した写真" hidden>
+    <button type="button" id="clearPhoto" hidden>写真を外す</button>
+    <div class="actions">
+      <button type="button" id="del" class="danger">削除</button>
+      <button type="button" id="cancel">キャンセル</button>
+      <button class="primary">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+  integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script>
+const $ = id => document.getElementById(id);
+
+// ---- 保存 (IndexedDB: このブラウザの中だけ) ----
+const dbReady = new Promise((ok, ng) => {
+  const r = indexedDB.open('noraneko-map', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('cats', { keyPath: 'id' });
+  r.onsuccess = () => ok(r.result);
+  r.onerror = () => ng(r.error);
+});
+async function store(mode, fn) {
+  const db = await dbReady;
+  return new Promise((ok, ng) => {
+    const tx = db.transaction('cats', mode);
+    const req = fn(tx.objectStore('cats'));
+    tx.oncomplete = () => ok(req && req.result);
+    tx.onerror = tx.onabort = () => ng(tx.error);
+  });
+}
+const fail = e => { console.error(e); alert('処理に失敗しました: ' + (e?.message || e)); };
+
+// ---- 地図 ----
+let view = null;
+try { view = JSON.parse(localStorage.getItem('noraneko-view')); } catch {}
+const map = L.map('map').setView(view?.c || [35.681, 139.767], view?.z || 14);
+const gsi = (path) => L.tileLayer(`https://cyberjapandata.gsi.go.jp/xyz/${path}`, {
+  maxZoom: 19, maxNativeZoom: 18, minZoom: 5,
+  attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html">国土地理院</a>'
+});
+const bases = {
+  'シンプル': gsi('pale/{z}/{x}/{y}.png'),
+  '航空写真': gsi('seamlessphoto/{z}/{x}/{y}.jpg'),
+  '詳細': gsi('std/{z}/{x}/{y}.png')
+};
+let baseName = localStorage.getItem('noraneko-base');
+if (!Object.hasOwn(bases, baseName)) baseName = 'シンプル';
+bases[baseName].addTo(map);
+L.control.layers(bases, null, { collapsed: false }).addTo(map);
+map.on('baselayerchange', e => localStorage.setItem('noraneko-base', e.name));
+map.on('moveend', () => {
+  const c = map.getCenter();
+  localStorage.setItem('noraneko-view', JSON.stringify({ c: [c.lat, c.lng], z: map.getZoom() }));
+});
+map.on('click', e => openForm({ lat: e.latlng.lat, lng: e.latlng.wrap().lng }));
+
+const icon = L.divIcon({ className: 'cat', html: '🐱', iconSize: [38, 38], popupAnchor: [0, -18] });
+const layer = L.layerGroup().addTo(map);
+const markers = new Map();
+let cats = [];
+
+// ---- 表示 ----
+const title = c => c.name || '名前なし';
+const when = c => c.seenAt.replace('T', ' ').replaceAll('-', '/');
+function el(tag, text) { const n = document.createElement(tag); if (text) n.textContent = text; return n; }
+
+function popup(c) {
+  const d = el('div'); d.className = 'popup';
+  d.append(el('strong', title(c)));
+  if (c.photo) { const i = el('img'); i.src = c.photo; i.alt = title(c); d.append(i); }
+  d.append(el('p', `${when(c)}\n${c.coat}${c.earTip ? '・耳先カットあり' : ''}`));
+  if (c.memo) d.append(el('p', c.memo));
+  const b = el('button', '編集'); b.onclick = () => openForm(c); d.append(b);
+  return d;
+}
+function render() {
+  const q = $('filter').value.trim().toLowerCase();
+  const shown = cats.filter(c => [c.name, c.coat, c.memo].join(' ').toLowerCase().includes(q))
+    .sort((a, b) => b.seenAt.localeCompare(a.seenAt));
+  layer.clearLayers(); markers.clear(); $('list').replaceChildren();
+  for (const c of shown) {
+    const m = L.marker([c.lat, c.lng], { icon, title: title(c), alt: title(c) }).bindPopup(() => popup(c)).addTo(layer);
+    markers.set(c.id, m);
+    const li = el('li'), b = el('button', title(c));
+    b.append(el('small', `${when(c)} ${c.coat}`));
+    b.onclick = () => { map.setView(m.getLatLng(), Math.max(map.getZoom(), 16)); m.openPopup(); };
+    li.append(b); $('list').append(li);
+  }
+  $('empty').hidden = shown.length > 0;
+  $('empty').textContent = cats.length ? '一致する記録はありません。' : 'まだ記録がありません。';
+}
+async function reload() { cats = await store('readonly', s => s.getAll()); render(); }
+$('filter').oninput = render;
+
+// ---- 入力フォーム ----
+const form = $('form'), f = form.elements;
+let current = null, photo = '';
+function setPhoto(p) {
+  photo = p || '';
+  if (photo) $('preview').src = photo; else $('preview').removeAttribute('src');
+  $('preview').hidden = $('clearPhoto').hidden = !photo;
+}
+function nowLocal() {
+  const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  return d.toISOString().slice(0, 16);
+}
+function openForm(c) {
+  current = c; form.reset();
+  $('dlgTitle').textContent = c.id ? '記録を編集' : '猫を記録';
+  f.namedItem('name').value = c.name || '';
+  f.seenAt.value = c.seenAt || nowLocal();
+  f.coat.value = c.coat || '不明';
+  f.earTip.checked = !!c.earTip;
+  f.memo.value = c.memo || '';
+  setPhoto(c.photo); $('del').hidden = !c.id;
+  $('dlg').showModal();
+}
+$('cancel').onclick = () => $('dlg').close();
+$('clearPhoto').onclick = () => { $('photo').value = ''; setPhoto(''); };
+$('photo').onchange = async e => {
+  const file = e.target.files[0], target = current;
+  if (!file) return;
+  try {
+    // 縮小して再エンコード(容量節約。写真内の位置情報も残らない)
+    const bmp = await createImageBitmap(file), k = Math.min(1, 1000 / Math.max(bmp.width, bmp.height));
+    const cv = el('canvas');
+    cv.width = Math.max(1, Math.round(bmp.width * k)); cv.height = Math.max(1, Math.round(bmp.height * k));
+    cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+    if (current === target) setPhoto(cv.toDataURL('image/jpeg', 0.8));
+  } catch { e.target.value = ''; alert('この画像は読み込めませんでした。JPEGかPNGでお試しください。'); }
+};
+form.onsubmit = async e => {
+  e.preventDefault();
+  const c = {
+    id: current.id || Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+    lat: current.lat, lng: current.lng, name: f.namedItem('name').value.trim(), seenAt: f.seenAt.value,
+    coat: f.coat.value, earTip: f.earTip.checked, memo: f.memo.value.trim(), photo
+  };
+  try { await store('readwrite', s => s.put(c)); $('dlg').close(); await reload(); } catch (x) { fail(x); }
+};
+$('del').onclick = async () => {
+  if (!confirm('この記録を削除しますか?')) return;
+  try { await store('readwrite', s => s.delete(current.id)); $('dlg').close(); await reload(); } catch (x) { fail(x); }
+};
+
+// ---- 現在地・バックアップ ----
+// 自分の位置: 青い丸。薄い円は誤差の範囲。押した後は移動に合わせて更新する
+let meDot = null, meArea = null, centering = false;
+function locating(on) {
+  centering = on;
+  $('locate').disabled = on;
+  $('locate').textContent = on ? '取得中…' : '現在地';
+}
+$('locate').onclick = () => {
+  locating(true);
+  map.stopLocate();
+  map.locate({ watch: true, enableHighAccuracy: true, timeout: 15000 });
+};
+map.on('locationfound', e => {
+  if (!meDot) {
+    meArea = L.circle(e.latlng, { radius: e.accuracy, interactive: false, weight: 1, color: '#1a73e8', fillOpacity: .12 }).addTo(map);
+    meDot = L.circleMarker(e.latlng, { radius: 9, interactive: false, weight: 3, color: '#fff', fillColor: '#1a73e8', fillOpacity: 1 }).addTo(map);
+  }
+  meArea.setLatLng(e.latlng).setRadius(e.accuracy);
+  meDot.setLatLng(e.latlng);
+  if (centering) {
+    locating(false);
+    map.fitBounds(e.latlng.toBounds(e.accuracy * 2), { maxZoom: 17 });
+  }
+});
+map.on('locationerror', e => {
+  if (!centering) return;
+  locating(false);
+  map.stopLocate();
+  alert(e.code === 1
+    ? '位置情報の利用が許可されていません。ブラウザと端末の設定で、位置情報を許可してください。'
+    : '現在地を取得できませんでした。端末の位置情報がオンか確認して、もう一度お試しください。');
+});
+$('export').onclick = () => {
+  const a = el('a'), url = URL.createObjectURL(new Blob([JSON.stringify(cats, null, 1)], { type: 'application/json' }));
+  a.href = url; a.download = `noraneko-${nowLocal().slice(0, 10)}.json`; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+$('import').onclick = () => $('importFile').click();
+$('importFile').onchange = async e => {
+  const file = e.target.files[0]; e.target.value = '';
+  if (!file) return;
+  try {
+    const rows = JSON.parse(await file.text());
+    const ok = Array.isArray(rows) && rows.every(r => r && typeof r.id === 'string' && Number.isFinite(r.lat) &&
+      Number.isFinite(r.lng) && /^\d{4}-\d\d-\d\dT\d\d:\d\d/.test(r.seenAt));
+    if (!ok) throw new Error('野良猫マップの書き出しファイルではありません');
+    const s = v => typeof v === 'string' ? v : '';
+    const clean = rows.map(r => ({ id: r.id, lat: r.lat, lng: r.lng, seenAt: r.seenAt, name: s(r.name),
+      coat: s(r.coat) || '不明', earTip: !!r.earTip, memo: s(r.memo),
+      photo: s(r.photo).startsWith('data:image/') ? r.photo : '' }));
+    if (!confirm(`${clean.length}件を読み込みます。同じ記録は上書きされます。`)) return;
+    await store('readwrite', st => { clean.forEach(r => st.put(r)); });
+    await reload();
+  } catch (x) { fail(x); }
+};
+reload().catch(fail);
+</script>
+</body>
+</html>
